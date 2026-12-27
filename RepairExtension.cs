@@ -45,31 +45,38 @@ public class RepairCallbacks(
         RepairActionDataRequest body
     )
     {
+        if (body.RepairKitsInfo is not { } repairKits || body.Target is not { } target)
+        {
+            throw new InvalidOperationException("[Ciallo] Repair request has no repair kits or target item");
+        }
+
         var output = eventOutputHolder.GetOutput(sessionId);
 
         var repairDetails = repairService.RepairItemByKit(
             sessionId,
             pmcData,
-            body.RepairKitsInfo,
-            body.Target.Value,
+            repairKits,
+            target,
             output
         );
 
+        var repairedItem = repairDetails.RepairedItem
+            ?? throw new InvalidOperationException($"[Ciallo] Kit repair of {target} returned no item");
+
         // 顶满耐久：只在 RepairKit 修理时生效
-        if (repairDetails.RepairedItem?.Upd?.Repairable is not null)
+        if (repairedItem.Upd?.Repairable is { } repairable)
         {
-            repairDetails.RepairedItem.Upd.Repairable.Durability =
-                repairDetails.RepairedItem.Upd.Repairable.MaxDurability;
+            repairable.Durability = repairable.MaxDurability;
         }
 
         repairService.AddBuffToItem(repairDetails, pmcData);
 
-        output.ProfileChanges[sessionId].Items.ChangedItems.Add(repairDetails.RepairedItem);
+        AddChangedItem(output, sessionId, repairedItem);
 
         repairService.AddRepairSkillPoints(sessionId, repairDetails, pmcData);
 
-        TryAddArmorXpForFaceCoverAndFriends(repairDetails, pmcData);
-        TryAddBuffForFaceCoverAndVisor(repairDetails, pmcData);
+        TryAddArmorXpForFaceCoverAndFriends(repairDetails, repairedItem, pmcData);
+        TryAddBuffForFaceCoverAndVisor(repairDetails, repairedItem, pmcData);
 
         return new ValueTask<ItemEventRouterResponse>(output);
     }
@@ -80,20 +87,30 @@ public class RepairCallbacks(
         TraderRepairActionDataRequest request
     )
     {
+        if (request.RepairItems is not { } repairItems)
+        {
+            throw new InvalidOperationException("[Ciallo] Trader repair request has no items");
+        }
+
         var output = eventOutputHolder.GetOutput(sessionId);
 
-        foreach (var repairItem in request.RepairItems)
+        foreach (var repairItem in repairItems)
         {
             var repairDetails = repairService.RepairItemByTrader(sessionId, pmcData, repairItem, request.TraderId);
 
-            repairService.PayForRepair(sessionId, pmcData, repairItem.Id, repairDetails.RepairCost.Value, request.TraderId, output);
+            if (repairDetails.RepairedItem is not { } repairedItem || repairDetails.RepairCost is not { } repairCost)
+            {
+                throw new InvalidOperationException($"[Ciallo] Trader repair of {repairItem.Id} returned no item or cost");
+            }
+
+            repairService.PayForRepair(sessionId, pmcData, repairItem.Id, repairCost, request.TraderId, output);
 
             if (output.Warnings?.Count > 0)
             {
                 return new ValueTask<ItemEventRouterResponse>(output);
             }
 
-            output.ProfileChanges[sessionId].Items.ChangedItems.Add(repairDetails.RepairedItem);
+            AddChangedItem(output, sessionId, repairedItem);
 
             repairService.AddRepairSkillPoints(sessionId, repairDetails, pmcData);
         }
@@ -101,12 +118,18 @@ public class RepairCallbacks(
         return new ValueTask<ItemEventRouterResponse>(output);
     }
 
-    private void TryAddArmorXpForFaceCoverAndFriends(RepairDetails repairDetails, PmcData pmcData)
+    private static void AddChangedItem(ItemEventRouterResponse output, MongoId sessionId, Item item)
+    {
+        var changes = output.ProfileChanges[sessionId].Items ??= new ItemChanges();
+        (changes.ChangedItems ??= []).Add(item);
+    }
+
+    private void TryAddArmorXpForFaceCoverAndFriends(RepairDetails repairDetails, Item repairedItem, PmcData pmcData)
     {
         if (!repairDetails.RepairedByKit.GetValueOrDefault(false))
             return;
 
-        var tpl = repairDetails.RepairedItem.Template;
+        var tpl = repairedItem.Template;
 
         var isArmorLike =
             itemHelper.IsOfBaseclass(tpl, BaseClasses.ARMOR) ||
@@ -145,12 +168,12 @@ public class RepairCallbacks(
         profileHelper.AddSkillPointsToPlayer(pmcData, vestSkillToLevel, pointsToAdd, false);
     }
 
-    private void TryAddBuffForFaceCoverAndVisor(RepairDetails repairDetails, PmcData pmcData)
+    private void TryAddBuffForFaceCoverAndVisor(RepairDetails repairDetails, Item repairedItem, PmcData pmcData)
     {
         if (!repairDetails.RepairedByKit.GetValueOrDefault(false))
             return;
 
-        var tpl = repairDetails.RepairedItem.Template;
+        var tpl = repairedItem.Template;
 
         if (!itemHelper.IsOfBaseclass(tpl, BaseClasses.FACE_COVER)
             && !itemHelper.IsOfBaseclass(tpl, BaseClasses.VISORS)
@@ -159,11 +182,14 @@ public class RepairCallbacks(
             return;
         }
 
-        if (!ShouldBuffFaceCoverLikeItem(repairDetails, pmcData))
+        if (repairedItem.Upd is not { Repairable.Durability: { } durability } upd)
+            return;
+
+        if (!ShouldBuffFaceCoverLikeItem(repairDetails, tpl, pmcData))
             return;
 
         var headwearCfg = repairConfig.RepairKit.Headwear;
-        AddBuff(headwearCfg, repairDetails.RepairedItem);
+        AddBuff(headwearCfg, upd, durability);
 
         if (logger.IsLogEnabled(LogLevel.Debug))
         {
@@ -171,15 +197,13 @@ public class RepairCallbacks(
         }
     }
 
-    private bool ShouldBuffFaceCoverLikeItem(RepairDetails repairDetails, PmcData pmcData)
+    private bool ShouldBuffFaceCoverLikeItem(RepairDetails repairDetails, MongoId tpl, PmcData pmcData)
     {
-        var hasTemplate = itemHelper.GetItem(repairDetails.RepairedItem.Template);
-        if (!hasTemplate.Key)
+        var hasTemplate = itemHelper.GetItem(tpl);
+        if (!hasTemplate.Key || hasTemplate.Value is not { } template)
         {
             return false;
         }
-
-        var template = hasTemplate.Value;
 
         var armorType = template.Properties.ArmorType;
         var itemSkillType = armorType == "Heavy" ? SkillTypes.HeavyVests : SkillTypes.LightVests;
@@ -190,7 +214,13 @@ public class RepairCallbacks(
         }
 
         var skillSettings = globals.Configuration.SkillsSettings.GetAllPropertiesAsDictionary();
-        BuffSettings? buffSettings = ((ArmorSkills)skillSettings[itemSkillType.ToString()]).BuffSettings;
+        if (skillSettings[itemSkillType.ToString()] is not ArmorSkills armorSkill)
+        {
+            logger.Error($"[Ciallo] {itemSkillType} is not ArmorSkills");
+            return false;
+        }
+
+        var buffSettings = armorSkill.BuffSettings;
 
         var commonBuffMinChanceValue = buffSettings.CommonBuffMinChanceValue;
         var commonBuffChanceLevelBonus = buffSettings.CommonBuffChanceLevelBonus;
@@ -198,14 +228,19 @@ public class RepairCallbacks(
 
         var skillLevel = Math.Truncate((pmcData.GetSkillFromProfile(itemSkillType)?.Progress ?? 0) / 100);
 
-        if (repairDetails.RepairPoints is null)
+        if (repairDetails.RepairPoints is not { } repairPoints)
         {
-            logger.Error(localisationService.GetText("repair-item_has_no_repair_points", repairDetails.RepairedItem.Template.ToString()));
+            logger.Error(localisationService.GetText("repair-item_has_no_repair_points", tpl.ToString()));
             return false;
         }
 
-        var durabilityToRestorePercent = repairDetails.RepairPoints / template.Properties.MaxDurability;
-        var durabilityMultiplier = GetDurabilityMultiplier(receivedDurabilityMaxPercent / 100.0, durabilityToRestorePercent.Value);
+        if (template.Properties.MaxDurability is not { } maxDurability)
+        {
+            return false;
+        }
+
+        var durabilityToRestorePercent = repairPoints / maxDurability;
+        var durabilityMultiplier = GetDurabilityMultiplier(receivedDurabilityMaxPercent / 100.0, durabilityToRestorePercent);
 
         var doBuff = commonBuffMinChanceValue + commonBuffChanceLevelBonus * skillLevel * durabilityMultiplier;
         var random = new Random();
@@ -218,7 +253,7 @@ public class RepairCallbacks(
         return clamped / receivedDurabilityMaxPercent;
     }
 
-    private void AddBuff(ConfigBonusSettings itemConfig, Item item)
+    private void AddBuff(ConfigBonusSettings itemConfig, Upd upd, double durability)
     {
         var bonusRarityName = weightedRandomHelper.GetWeightedValue(itemConfig.RarityWeight);
         var bonusTypeName = weightedRandomHelper.GetWeightedValue(itemConfig.BonusTypeWeight);
@@ -230,15 +265,14 @@ public class RepairCallbacks(
         var bonusThresholdPercents = bonusRarity[bonusTypeName].ActiveDurabilityPercentMinMax;
         var bonusThresholdPercent = randomUtil.GetDouble(bonusThresholdPercents.Min, bonusThresholdPercents.Max);
 
-        item.Upd ??= new Upd();
-        item.Upd.Buff = new UpdBuff
+        upd.Buff = new UpdBuff
         {
             Rarity = bonusRarityName,
             BuffType = Enum.Parse<RepairBuffType>(bonusTypeName),
             Value = bonusValue,
             ThresholdDurability = randomUtil.GetPercentOfValue(
                 bonusThresholdPercent,
-                item.Upd.Repairable.Durability.Value,
+                durability,
                 0
             ),
         };

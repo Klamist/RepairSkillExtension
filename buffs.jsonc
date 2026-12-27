@@ -8,7 +8,7 @@
     "CommonBuffMinChanceValue": 0.25,
     "CommonBuffChanceLevelBonus": 0.015,
     "ReceivedDurabilityMaxPercent": 1
-    // Default in globals.json = 0.15, 0.005, 30
+    // Default in globals.json = 0.4, 0.02, 45 (armor) and 0.15, 0.01, 45 (weapon)
   },
 
 // =====Buff Effect and Durability=====

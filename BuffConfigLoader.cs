@@ -75,8 +75,8 @@ public class BuffConfigLoader(
 
 public class BuffConfigFile
 {
-    public BuffSettingsData BuffSettings { get; set; }
-    public RepairKitConfig repairKit { get; set; }
+    public required BuffSettingsData BuffSettings { get; set; }
+    public required RepairKitConfig repairKit { get; set; }
 }
 
 public class BuffSettingsData
@@ -91,6 +91,6 @@ public class BuffSettingsData
 
 public class RepairKitConfig
 {
-    public ConfigBonusSettings armors { get; set; }
-    public ConfigBonusSettings weapon { get; set; }
+    public required ConfigBonusSettings armors { get; set; }
+    public required ConfigBonusSettings weapon { get; set; }
 }

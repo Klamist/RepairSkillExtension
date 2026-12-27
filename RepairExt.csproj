@@ -1,43 +1,48 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>RepairSkillExtension</AssemblyName>
+    <Version>2.0.0</Version>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <DebugType>none</DebugType>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <TarkovDir Condition="'$(TarkovDir)' == ''">$(MSBuildProjectDirectory)\..\..\SPT 5</TarkovDir>
+    <DeployToGame Condition="'$(DeployToGame)' == ''">false</DeployToGame>
   </PropertyGroup>
 
   <ItemGroup>
-    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="SPTushonka.Common" Version="5.0.0" PrivateAssets="all" />
+    <PackageReference Include="SPTushonka.DI" Version="5.0.0" PrivateAssets="all" />
+    <PackageReference Include="SPTushonka.Server.Core" Version="5.0.0" PrivateAssets="all" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Compile Remove="server-mod-examples-main\**" />
-    <EmbeddedResource Remove="server-mod-examples-main\**" />
-    <None Remove="server-mod-examples-main\**" />
-  </ItemGroup>
+  <!-- Every build packs RepairSkillExtension.zip next to this file. It extracts into the SPT folder. -->
+  <Target Name="PackageZip" AfterTargets="Build">
+    <PropertyGroup>
+      <ServerModDir>SPT_Runtime\user\mods\$(AssemblyName)</ServerModDir>
+      <ZipStagingDir>$(MSBuildProjectDirectory)\$(IntermediateOutputPath)zip-staging\</ZipStagingDir>
+      <ZipOutputFile>$(MSBuildProjectDirectory)\$(AssemblyName).zip</ZipOutputFile>
+    </PropertyGroup>
+    <RemoveDir Directories="$(ZipStagingDir)" />
+    <Copy SourceFiles="$(TargetPath);buffs.jsonc;LICENSE.txt" DestinationFolder="$(ZipStagingDir)$(ServerModDir)" />
+    <ZipDirectory SourceDirectory="$(ZipStagingDir)" DestinationFile="$(ZipOutputFile)" Overwrite="true" />
+    <RemoveDir Directories="$(ZipStagingDir)" />
+    <Message Importance="high" Text="Packaged $(ZipOutputFile)" />
+  </Target>
 
-  <ItemGroup>
-    <Reference Include="SemanticVersioning">
-      <HintPath>D:\EFT416\SPT_Runtime\SemanticVersioning.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="SPT.Server">
-      <HintPath>D:\EFT416\SPT_Runtime\SPT.Server.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="SPTarkov.Common">
-      <HintPath>D:\EFT416\SPT_Runtime\SPTarkov.Common.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="SPTarkov.DI">
-      <HintPath>D:\EFT416\SPT_Runtime\SPTarkov.DI.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="SPTarkov.Server.Core">
-      <HintPath>D:\EFT416\SPT_Runtime\SPTarkov.Server.Core.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-  </ItemGroup>
+  <!-- An installed buffs.jsonc is the user's and stays as it is. -->
+  <Target Name="DeployToGame" AfterTargets="PackageZip" Condition="'$(DeployToGame)' == 'true'">
+    <Error Condition="!Exists('$(TarkovDir)\BepInEx\core\BepInEx.Unity.IL2CPP.dll')" Text="'$(TarkovDir)' doesn't look like an SPT 5 folder. Pass -p:TarkovDir=&lt;SPT 5.0 folder&gt;." />
+    <Copy SourceFiles="$(TargetPath);LICENSE.txt" DestinationFolder="$(TarkovDir)\$(ServerModDir)" />
+    <Copy SourceFiles="buffs.jsonc" DestinationFolder="$(TarkovDir)\$(ServerModDir)" Condition="!Exists('$(TarkovDir)\$(ServerModDir)\buffs.jsonc')" />
+    <Message Importance="high" Text="Deployed to $(TarkovDir)" />
+  </Target>
 
 </Project>
