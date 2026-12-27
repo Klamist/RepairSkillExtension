@@ -1,0 +1,7 @@
+bin/
+obj/
+.vs/
+*.user
+
+# Zip packed by the build
+/RepairSkillExtension.zip
